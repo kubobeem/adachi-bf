@@ -109,6 +109,22 @@ adachi_new.bf の出力例（シード0〜9）:
 - ゼンゼロで御の字と記憶しがちあーこれはよかった。どんだけマメに言うおねちゃんが本当にこわい。あっ一応センシティブ設定にする。
 - ペンでお歌聞けば独り言すごいから…シンプル車載祭と夏祭りらしい…今日は傑作だった面接ってものが嫌すぎている…
 
+## 学習から生成まで全部BF: study.sh / modelrun.sh
+
+学習（train.bf）と生成器へのコンパイル（compile.bf）もbrainfuckで完結する。
+compile.bf（約7.4MB）はtrain.bfの出力（タグ付き文+カウント）を読んで、
+文の選抜・遷移の順位付け・生成器コードの出力まで全部テープ上でやる。
+
+```sh
+sh study.sh corpus.txt        # train.bf | compile.bf で adachi_new.bf を作る
+sh modelrun.sh adachi_new.bf  # シード付きで1件生成
+sh modelrun.sh                # 同梱の adachi.bf で生成
+sh modelrun.sh adachi.bf 42   # シード指定
+```
+
+study.shは中間のモデルをmodel.txtに残す。bfバイナリが無ければgccでビルドする。
+実コーパス（43,389件）ではtrain約8秒+compile約48秒、生成物は約5.4MB。
+
 ## ライセンスと出典
 
 コード（bf.c、Makefile、test.sh、index.html）はMIT License（LICENSE参照）。
