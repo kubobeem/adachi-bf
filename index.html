@@ -58,10 +58,11 @@
   </section>
   <section>
     <h2>学習もWebで: train.bf</h2>
-    <p>コーパス（1行1投稿のテキスト）を貼るかファイルを選ぶと、<code>train.bf</code>（約3.3MB、開いたときに読み込む）をブラウザで実行して、文の切り出し・文体判定・遷移カウントを全部brainfuckのテープ上でやる。結果はタグ付き文と <code>==COUNTS==</code> のカウント。</p>
+    <p>「足立レイDBで学習」を押すと adachidb.net から全投稿を取ってきてそのまま学習する。コーパス（1行1投稿のテキスト）を貼るかファイルを選んでもよくて、<code>train.bf</code>（約3.3MB、開いたときに読み込む）をブラウザで実行して、文の切り出し・文体判定・遷移カウントを全部brainfuckのテープ上でやる。結果はタグ付き文と <code>==COUNTS==</code> のカウント。</p>
     <textarea id="corpus" placeholder="1行1投稿のテキストを貼る"></textarea>
     <div class="row">
       <button id="train">学習する</button>
+      <button id="dbTrain" class="ghost">足立レイDBで学習</button>
       <button id="sample" class="ghost">サンプル入力</button>
       <input type="file" id="corpusFile" accept=".txt,text/plain">
       <span id="trainMeta"></span>
@@ -183,6 +184,7 @@ againBtn.addEventListener("click", generate);
 const corpusEl = document.getElementById("corpus");
 const trainBtn = document.getElementById("train");
 const sampleBtn = document.getElementById("sample");
+const dbBtn = document.getElementById("dbTrain");
 const fileEl = document.getElementById("corpusFile");
 const trainOut = document.getElementById("trainOut");
 const trainMeta = document.getElementById("trainMeta");
@@ -199,6 +201,37 @@ sampleBtn.addEventListener("click", () => {
     "ニコニコ動画に新しいイラストを上げました！見てね。",
     "今日のご飯はとても美味しかったです。また食べたいな。",
   ].join("\n");
+});
+dbBtn.addEventListener("click", async () => {
+  dbBtn.disabled = true;
+  trainOut.hidden = false;
+  try {
+    trainOut.textContent = "adachidb.net から全投稿を取得中…";
+    const res = await fetch("https://adachidb.net/api/posts/export?format=json&all=true");
+    if (!res.ok) throw new Error("取得失敗: " + res.status + "（レート制限かも、少し待って）");
+    const total = Number(res.headers.get("content-length")) || 0;
+    const reader = res.body.getReader();
+    const chunks = []; let received = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); received += value.length;
+      trainOut.textContent = total
+        ? `adachidb.net から取得中… ${Math.round(received / total * 100)}%`
+        : `adachidb.net から取得中… ${(received / 1048576).toFixed(1)}MB`;
+    }
+    const buf = new Uint8Array(received);
+    let off = 0;
+    for (const c of chunks) { buf.set(c, off); off += c.length; }
+    const posts = JSON.parse(new TextDecoder().decode(buf));
+    corpusEl.value = posts.map(p => (p.text || "").replace(/\s*\n\s*/g, " ")).filter(Boolean).join("\n");
+    trainOut.textContent = `${posts.length.toLocaleString()}件取得。そのまま学習する。`;
+    trainBtn.click();
+  } catch (e) {
+    trainOut.textContent = "エラー: " + (e.message || e);
+  } finally {
+    dbBtn.disabled = false;
+  }
 });
 fileEl.addEventListener("change", async () => {
   if (fileEl.files[0]) corpusEl.value = await fileEl.files[0].text();
