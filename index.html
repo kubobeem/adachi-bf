@@ -149,38 +149,55 @@ onmessage = (e) => {
       let inputPos = 0;
       const tape = new Uint8Array(65536);
       const out = [];
-      let p = 0, steps = 0;
+      let p = 0, steps = 0, pc = 0;
       const t0 = performance.now();
-      for (let pc = 0; pc < ops.length; pc++) {
-        steps++;
-        switch (ops[pc]) {
-          case 0: tape[p] = (tape[p] + args[pc]) & 255; break;
-          case 1: {
-            const np = p + args[pc];
-            if (np < 0 || np >= 65536) throw new Error("tape pointer out of bounds");
-            p = np; break;
-          }
-          case 2: out.push(tape[p]); break;
-          case 3: tape[p] = inputPos < input.length ? input[inputPos++] : 0; break;
-          case 4: if (!tape[p]) pc = args[pc]; break;
-          case 5: if (tape[p]) pc = args[pc]; break;
-          case 6: tape[p] = 0; pc = arg2[pc]; break;
-          case 7: {
-            const v = tape[p];
-            if (v) {
-              for (const [o] of targets[pc])
-                if (p + o < 0 || p + o >= 65536) throw new Error("tape pointer out of bounds");
-              for (const [o, val] of targets[pc])
-                tape[p + o] = (tape[p + o] + v * val) & 255;
-              tape[p] = 0;
+      const seed = e.data.seed;
+      const slice = () => {
+        try {
+          const limit = steps + 30000000;
+          while (pc < ops.length && steps < limit) {
+            steps++;
+            switch (ops[pc]) {
+              case 0: tape[p] = (tape[p] + args[pc]) & 255; break;
+              case 1: {
+                const np = p + args[pc];
+                if (np < 0 || np >= 65536) throw new Error("tape pointer out of bounds");
+                p = np; break;
+              }
+              case 2: out.push(tape[p]); break;
+              case 3: tape[p] = inputPos < input.length ? input[inputPos++] : 0; break;
+              case 4: if (!tape[p]) pc = args[pc]; break;
+              case 5: if (tape[p]) pc = args[pc]; break;
+              case 6: tape[p] = 0; pc = arg2[pc]; break;
+              case 7: {
+                const v = tape[p];
+                if (v) {
+                  for (const [o] of targets[pc])
+                    if (p + o < 0 || p + o >= 65536) throw new Error("tape pointer out of bounds");
+                  for (const [o, val] of targets[pc])
+                    tape[p + o] = (tape[p + o] + v * val) & 255;
+                  tape[p] = 0;
+                }
+                pc = arg2[pc]; break;
+              }
             }
-            pc = arg2[pc]; break;
+            pc++;
           }
+          if (pc < ops.length) {
+            if (input.length > 1)
+              postMessage({type: "progress", name,
+                           pct: Math.min(99, Math.floor(inputPos / input.length * 100))});
+            setTimeout(slice, 0);
+            return;
+          }
+          const text = new TextDecoder().decode(new Uint8Array(out)).trim();
+          postMessage({type: "result", name, seed, text, steps,
+                       ms: Math.round(performance.now() - t0)});
+        } catch (err) {
+          postMessage({type: "error", name, message: String(err.message || err)});
         }
-      }
-      const text = new TextDecoder().decode(new Uint8Array(out)).trim();
-      postMessage({type: "result", name, seed: e.data.seed, text, steps,
-                   ms: Math.round(performance.now() - t0)});
+      };
+      slice();
     }
   } catch (err) {
     postMessage({type: "error", name, message: String(err.message || err)});
@@ -212,6 +229,9 @@ async function load() {
       genBtn.disabled = false;
       genBtn.textContent = "生成する";
       trainBtn.disabled = false; dbBtn.disabled = false;
+    } else if (e.data.type === "progress" && e.data.name === "train") {
+      trainOut.hidden = false;
+      trainOut.textContent = `学習中… ${e.data.pct}%（brainfuckが数えてる）`;
     } else if (e.data.type === "result" && e.data.name === "train") {
       trainOut.hidden = false;
       trainOut.textContent = e.data.text;
