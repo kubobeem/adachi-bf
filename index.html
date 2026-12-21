@@ -222,7 +222,7 @@ async function load() {
     chunks.push(value); received += value.length;
     const mb = (received / 1048576).toFixed(1);
     genBtn.textContent = total
-      ? `読み込み中… ${Math.round(received / total * 100)}% (${mb}MB)`
+      ? `読み込み中… ${Math.min(99, Math.round(received / total * 100))}% (${mb}MB)`
       : `読み込み中… ${mb}MB`;
   }
   const buf = new Uint8Array(received);
@@ -357,7 +357,7 @@ dbBtn.addEventListener("click", async () => {
       if (done) break;
       chunks.push(value); received += value.length;
       trainOut.textContent = total
-        ? `adachidb.net から取得中… ${Math.round(received / total * 100)}%`
+        ? `adachidb.net から取得中… ${Math.min(99, Math.round(received / total * 100))}%`
         : `adachidb.net から取得中… ${(received / 1048576).toFixed(1)}MB`;
     }
     const buf = new Uint8Array(received);
@@ -392,7 +392,7 @@ async function ensureTrain() {
     if (done) break;
     chunks.push(value); received += value.length;
     trainBtn.textContent = total
-      ? `train.bf 読み込み中… ${Math.round(received / total * 100)}%`
+      ? `train.bf 読み込み中… ${Math.min(99, Math.round(received / total * 100))}%`
       : `train.bf 読み込み中… ${(received / 1048576).toFixed(1)}MB`;
   }
   const buf = new Uint8Array(received);
@@ -456,7 +456,7 @@ learnedBtn.addEventListener("click", async () => {
         if (done) break;
         chunks.push(value); received += value.length;
         learnedOut.textContent = total
-          ? `compile.bf 読み込み中… ${Math.round(received / total * 100)}%`
+          ? `compile.bf 読み込み中… ${Math.min(99, Math.round(received / total * 100))}%`
           : `compile.bf 読み込み中… ${(received / 1048576).toFixed(1)}MB`;
       }
       const buf = new Uint8Array(received);
