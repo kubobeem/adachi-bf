@@ -58,11 +58,11 @@
   </section>
   <section>
     <h2>学習もWebで: train.bf</h2>
-    <p>「足立レイDBで学習」を押すと adachidb.net から全投稿を取ってきてそのまま学習する。コーパス（1行1投稿のテキスト）を貼るかファイルを選んでもよくて、<code>train.bf</code>（約3.3MB、開いたときに読み込む）をブラウザで実行して、文の切り出し・文体判定・遷移カウントを全部brainfuckのテープ上でやる。結果はタグ付き文と <code>==COUNTS==</code> のカウント。</p>
+    <p>「足立レイDBで学習」を押すと adachidb.net から全投稿を取ってきてそのまま学習する。コーパス（1行1投稿のテキスト）を貼るかファイルを選んでもよくて、<code>train.bf</code>（約3.3MB、学習ボタンを押したときに読み込む）をブラウザで実行して、文の切り出し・文体判定・遷移カウントを全部brainfuckのテープ上でやる。結果はタグ付き文と <code>==COUNTS==</code> のカウント。DB学習は取得（約28MB）に加えて学習自体がPCで30秒前後、スマホだと1〜2分くらいかかる。</p>
     <textarea id="corpus" placeholder="1行1投稿のテキストを貼る"></textarea>
     <div class="row">
-      <button id="train">学習する</button>
-      <button id="dbTrain" class="ghost">足立レイDBで学習</button>
+      <button id="train" disabled>学習する</button>
+      <button id="dbTrain" class="ghost" disabled>足立レイDBで学習</button>
       <button id="sample" class="ghost">サンプル入力</button>
       <input type="file" id="corpusFile" accept=".txt,text/plain">
       <span id="trainMeta"></span>
@@ -83,48 +83,107 @@ let worker = null, ready = false;
 
 const workerSrc = `
 const progs = {};
-onmessage = (e) => {
-  if (e.data.type === "load") {
-    const code = new Uint8Array(e.data.buf);
-    const jump = new Int32Array(code.length);
-    const stack = [];
-    for (let i = 0; i < code.length; i++) {
-      if (code[i] === 91) stack.push(i);
-      else if (code[i] === 93) {
-        if (!stack.length) { postMessage({type:"error", message:"unmatched ']'" }); return; }
-        const j = stack.pop(); jump[i] = j; jump[j] = i;
-      }
-    }
-    if (stack.length) { postMessage({type:"error", message:"unmatched '['"}); return; }
-    progs[e.data.name] = {code, jump};
-    postMessage({type:"ready", name: e.data.name});
-    return;
+// bf.c と同じ最適化: 非BF文字除去、連長圧縮、[-]クリアと
+// [->+>+<<]型の加算ループの畳み込み。意味論は素のBFと同じ。
+function compile(code) {
+  const ops = [], args = [], arg2 = [], targets = [];
+  for (let i = 0; i < code.length; i++) {
+    const c = code[i]; let d = 0;
+    if (c === 43 || c === 45) {
+      while (i < code.length && (code[i] === 43 || code[i] === 45)) { d += code[i] === 43 ? 1 : -1; i++; }
+      i--; ops.push(0); args.push(d); arg2.push(0); targets.push(null);
+    } else if (c === 62 || c === 60) {
+      while (i < code.length && (code[i] === 62 || code[i] === 60)) { d += code[i] === 62 ? 1 : -1; i++; }
+      i--; ops.push(1); args.push(d); arg2.push(0); targets.push(null);
+    } else if (c === 46) { ops.push(2); args.push(0); arg2.push(0); targets.push(null); }
+    else if (c === 44) { ops.push(3); args.push(0); arg2.push(0); targets.push(null); }
+    else if (c === 91) { ops.push(4); args.push(0); arg2.push(0); targets.push(null); }
+    else if (c === 93) { ops.push(5); args.push(0); arg2.push(0); targets.push(null); }
   }
-  if (e.data.type === "run") {
-    const prog = progs[e.data.name];
-    if (!prog) { postMessage({type:"error", message:"program not loaded: " + e.data.name}); return; }
-    const code = prog.code, jump = prog.jump;
-    const input = e.data.input ? new Uint8Array(e.data.input) : new Uint8Array([e.data.seed]);
-    let inputPos = 0;
-    const tape = new Uint8Array(65536);
-    const out = [];
-    let p = 0, steps = 0;
-    const t0 = performance.now();
-    for (let pc = 0; pc < code.length; pc++) {
-      steps++;
-      switch (code[pc]) {
-        case 62: if (++p >= 65536) { postMessage({type:"error", message:"tape pointer out of bounds"}); return; } break;
-        case 60: if (--p < 0) { postMessage({type:"error", message:"tape pointer out of bounds"}); return; } break;
-        case 43: tape[p] = (tape[p] + 1) & 255; break;
-        case 45: tape[p] = (tape[p] - 1) & 255; break;
-        case 46: out.push(tape[p]); break;
-        case 44: tape[p] = inputPos < input.length ? input[inputPos++] : 0; break;
-        case 91: if (!tape[p]) pc = jump[pc]; break;
-        case 93: if (tape[p]) pc = jump[pc]; break;
-      }
+  const stack = [];
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i] === 4) stack.push(i);
+    else if (ops[i] === 5) {
+      if (!stack.length) throw new Error("unmatched ']'");
+      const j = stack.pop(); args[i] = j; args[j] = i;
     }
-    const text = new TextDecoder().decode(new Uint8Array(out)).trim();
-    postMessage({type:"result", name: e.data.name, seed: e.data.seed, text, steps, ms: Math.round(performance.now() - t0)});
+  }
+  if (stack.length) throw new Error("unmatched '['");
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i] !== 4) continue;
+    const j = args[i]; if (j - i > 40) continue;
+    let pos = 0, ok = true, self = 0;
+    const offs = [], vals = [];
+    for (let k = i + 1; k < j; k++) {
+      if (ops[k] === 1) pos += args[k];
+      else if (ops[k] === 0) {
+        if (pos === 0) self += args[k];
+        else {
+          let t = offs.indexOf(pos);
+          if (t < 0) { if (offs.length >= 8) { ok = false; break; } offs.push(pos); vals.push(0); t = offs.length - 1; }
+          vals[t] += args[k];
+        }
+      } else { ok = false; break; }
+    }
+    if (!ok || pos !== 0 || self !== -1) continue;
+    if (!offs.length) ops[i] = 6;
+    else { ops[i] = 7; targets[i] = offs.map((o, t) => [o, vals[t]]); }
+    arg2[i] = j;
+  }
+  return {ops: new Int32Array(ops), args: new Int32Array(args),
+          arg2: new Int32Array(arg2), targets};
+}
+onmessage = (e) => {
+  const name = e.data.name;
+  try {
+    if (e.data.type === "load") {
+      progs[name] = compile(new Uint8Array(e.data.buf));
+      postMessage({type: "ready", name});
+      return;
+    }
+    if (e.data.type === "run") {
+      const prog = progs[name];
+      if (!prog) throw new Error("program not loaded: " + name);
+      const {ops, args, arg2, targets} = prog;
+      const input = e.data.input ? new Uint8Array(e.data.input) : new Uint8Array([e.data.seed]);
+      let inputPos = 0;
+      const tape = new Uint8Array(65536);
+      const out = [];
+      let p = 0, steps = 0;
+      const t0 = performance.now();
+      for (let pc = 0; pc < ops.length; pc++) {
+        steps++;
+        switch (ops[pc]) {
+          case 0: tape[p] = (tape[p] + args[pc]) & 255; break;
+          case 1: {
+            const np = p + args[pc];
+            if (np < 0 || np >= 65536) throw new Error("tape pointer out of bounds");
+            p = np; break;
+          }
+          case 2: out.push(tape[p]); break;
+          case 3: tape[p] = inputPos < input.length ? input[inputPos++] : 0; break;
+          case 4: if (!tape[p]) pc = args[pc]; break;
+          case 5: if (tape[p]) pc = args[pc]; break;
+          case 6: tape[p] = 0; pc = arg2[pc]; break;
+          case 7: {
+            const v = tape[p];
+            if (v) {
+              for (const [o] of targets[pc])
+                if (p + o < 0 || p + o >= 65536) throw new Error("tape pointer out of bounds");
+              for (const [o, val] of targets[pc])
+                tape[p + o] = (tape[p + o] + v * val) & 255;
+              tape[p] = 0;
+            }
+            pc = arg2[pc]; break;
+          }
+        }
+      }
+      const text = new TextDecoder().decode(new Uint8Array(out)).trim();
+      postMessage({type: "result", name, seed: e.data.seed, text, steps,
+                   ms: Math.round(performance.now() - t0)});
+    }
+  } catch (err) {
+    postMessage({type: "error", name, message: String(err.message || err)});
   }
 };`;
 
@@ -152,22 +211,35 @@ async function load() {
       ready = true;
       genBtn.disabled = false;
       genBtn.textContent = "生成する";
+      trainBtn.disabled = false; dbBtn.disabled = false;
     } else if (e.data.type === "result" && e.data.name === "train") {
       trainOut.hidden = false;
       trainOut.textContent = e.data.text;
       trainMeta.textContent = `steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms`;
-      trainBtn.disabled = false;
+      trainBtn.disabled = false; dbBtn.disabled = false;
     } else if (e.data.type === "result") {
       outEl.textContent = e.data.text;
       metaEl.textContent = `seed=${e.data.seed} steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms`;
       genBtn.disabled = false; againBtn.disabled = false;
       againBtn.hidden = false;
     } else if (e.data.type === "error") {
-      outEl.textContent = "エラー: " + e.data.message;
-      genBtn.disabled = !ready; againBtn.disabled = false; trainBtn.disabled = false;
+      if (e.data.name === "train") {
+        trainOut.hidden = false;
+        trainOut.textContent = "エラー: " + e.data.message;
+        trainBtn.disabled = false; dbBtn.disabled = false;
+        trainBtn.textContent = "学習する";
+      } else {
+        outEl.textContent = "エラー: " + e.data.message;
+        genBtn.disabled = !ready; againBtn.disabled = false;
+      }
     }
   };
-  worker.onerror = (e) => { outEl.textContent = "エラー: " + e.message; };
+  worker.onerror = (e) => {
+    outEl.textContent = "エラー: " + e.message;
+    genBtn.disabled = !ready; againBtn.disabled = false;
+    trainBtn.disabled = false; dbBtn.disabled = false;
+    trainBtn.textContent = "学習する";
+  };
   worker.postMessage({type: "load", name: "adachi", buf: buf.buffer}, [buf.buffer]);
 }
 
@@ -229,12 +301,12 @@ dbBtn.addEventListener("click", async () => {
     trainBtn.click();
   } catch (e) {
     trainOut.textContent = "エラー: " + (e.message || e);
-  } finally {
     dbBtn.disabled = false;
   }
 });
 fileEl.addEventListener("change", async () => {
   if (fileEl.files[0]) corpusEl.value = await fileEl.files[0].text();
+  fileEl.value = "";
 });
 
 async function ensureTrain() {
@@ -261,7 +333,7 @@ async function ensureTrain() {
     const h = (e) => {
       if (e.data.type === "ready" && e.data.name === "train") {
         worker.removeEventListener("message", h); resolve();
-      } else if (e.data.type === "error") {
+      } else if (e.data.type === "error" && e.data.name === "train") {
         worker.removeEventListener("message", h); reject(new Error(e.data.message));
       }
     };
@@ -273,9 +345,9 @@ async function ensureTrain() {
 }
 
 trainBtn.addEventListener("click", async () => {
-  const text = corpusEl.value.trim();
+  const text = corpusEl.value.replace(/\r\n?/g, "\n").trim();
   if (!text) { trainOut.hidden = false; trainOut.textContent = "コーパスを貼るか、サンプル入力を押して。"; return; }
-  trainBtn.disabled = true;
+  trainBtn.disabled = true; dbBtn.disabled = true;
   try {
     await ensureTrain();
     trainOut.hidden = false;
@@ -285,7 +357,7 @@ trainBtn.addEventListener("click", async () => {
   } catch (e) {
     trainOut.hidden = false;
     trainOut.textContent = "エラー: " + (e.message || e);
-    trainBtn.disabled = false;
+    trainBtn.disabled = false; dbBtn.disabled = false;
     trainBtn.textContent = "学習する";
   }
 });
