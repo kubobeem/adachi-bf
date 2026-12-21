@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>adachi.bf — 足立レイをbrainfuckで生成する</title>
-<meta name="description" content="足立レイの投稿43,386件から学習したマルコフ連鎖生成器をbrainfuckにコンパイルしたもの。ブラウザでそのまま実行できる。">
+<meta name="description" content="足立レイの投稿43,389件をbrainfuckで学習してbrainfuckで喋らせるもの。ブラウザでそのまま実行できる。">
 <style>
   :root{--paper:#f7f3ea;--ink:#1c1a16;--muted:#6f6a5e;--line:#d8d0bf;--accent:#b3402a}
   @media (prefers-color-scheme:dark){:root{--paper:#171512;--ink:#ece5d8;--muted:#a39a89;--line:#38332a;--accent:#e07a5f}}
@@ -34,7 +34,7 @@
 <body>
 <main>
   <h1>adachi.bf</h1>
-  <p class="sub">足立レイの投稿43,386件から学習したマルコフ連鎖生成器を、brainfuckにコンパイルしたもの。8.8MBの <code>adachi.bf</code> をこのページでそのまま実行する。サーバー側の生成はなし。</p>
+  <p class="sub">足立レイの投稿43,389件をbrainfuckで学習して、brainfuckで喋らせるもの。8.8MBの <code>adachi.bf</code> をこのページでそのまま実行する。サーバー側の生成はなし。</p>
 
   <div id="out"><span class="placeholder">下のボタンを押すと、brainfuckが3文しゃべる。</span></div>
   <div class="row">
@@ -49,71 +49,112 @@
     <p>ローカルでやるなら:</p>
     <p><code>gcc -O2 -o bf bf.c &amp;&amp; head -c1 /dev/urandom | ./bf adachi.bf</code></p>
     <p><a href="https://github.com/kubobeem/adachi-bf">github.com/kubobeem/adachi-bf</a>（学習モデルと出力例10個入り。コーパス自体は含めていない）</p>
-    <p class="en">A Markov-chain text generator trained on 43,386 posts by Adachi Rei (adachidb.net), compiled entirely to Brainfuck — model, transitions, RNG and decoding all run on the tape. This page executes the 8.8&nbsp;MB <code>adachi.bf</code> in your browser; nothing is generated server-side.</p>
+    <p class="en">A Markov-chain text generator trained on 43,389 posts by Adachi Rei (adachidb.net), learned and generated entirely in Brainfuck — model, transitions, RNG and decoding all run on the tape. This page executes the 8.8&nbsp;MB <code>adachi.bf</code> in your browser; nothing is generated server-side.</p>
   </section>
 </main>
 <script>
 "use strict";
-// adachi.bf を取得して、bf.c と同じ意味論（8bitセル、テープ65536、入力はシード1バイト）で実行する
-const BF_URL = "adachi.bf"; // repo直下に置く前提。単体で試すときは同階層に adachi.bf を置く
-let code = null, jump = null;
-
-async function load() {
-  const res = await fetch(BF_URL);
-  if (!res.ok) throw new Error("adachi.bf が取れない: " + res.status);
-  code = new Uint8Array(await res.arrayBuffer());
-  jump = new Int32Array(code.length);
-  const stack = [];
-  for (let i = 0; i < code.length; i++) {
-    if (code[i] === 91) stack.push(i);              // [
-    else if (code[i] === 93) { const j = stack.pop(); jump[i] = j; jump[j] = i; } // ]
-  }
-}
-
-function run(seed) {
-  const tape = new Uint8Array(65536);
-  const out = [];
-  let p = 0, steps = 0, inputUsed = false;
-  for (let pc = 0; pc < code.length; pc++) {
-    steps++;
-    switch (code[pc]) {
-      case 62: p++; break;                          // >
-      case 60: p--; break;                          // <
-      case 43: tape[p] = (tape[p] + 1) & 255; break; // +
-      case 45: tape[p] = (tape[p] - 1) & 255; break; // -
-      case 46: out.push(tape[p]); break;            // .
-      case 44: tape[p] = inputUsed ? 0 : seed; inputUsed = true; break; // ,
-      case 91: if (!tape[p]) pc = jump[pc]; break;  // [
-      case 93: if (tape[p]) pc = jump[pc]; break;   // ]
-    }
-  }
-  return { text: new TextDecoder().decode(new Uint8Array(out)).trim(), steps };
-}
-
+// adachi.bf を取得して Web Worker 内で実行する（bf.c と同じ意味論:
+// 8bitセル、テープ65536、入力はシード1バイト、括弧不一致とテープ外はエラー）
+const BF_URL = "adachi.bf";
 const outEl = document.getElementById("out");
 const genBtn = document.getElementById("gen");
 const againBtn = document.getElementById("again");
 const metaEl = document.getElementById("meta");
+let worker = null, ready = false;
+
+const workerSrc = `
+let code = null, jump = null;
+onmessage = (e) => {
+  if (e.data.type === "load") {
+    code = new Uint8Array(e.data.buf);
+    jump = new Int32Array(code.length);
+    const stack = [];
+    for (let i = 0; i < code.length; i++) {
+      if (code[i] === 91) stack.push(i);
+      else if (code[i] === 93) {
+        if (!stack.length) { postMessage({type:"error", message:"unmatched ']'" }); return; }
+        const j = stack.pop(); jump[i] = j; jump[j] = i;
+      }
+    }
+    if (stack.length) { postMessage({type:"error", message:"unmatched '['"}); return; }
+    postMessage({type:"ready"});
+    return;
+  }
+  if (e.data.type === "run") {
+    const seed = e.data.seed;
+    const tape = new Uint8Array(65536);
+    const out = [];
+    let p = 0, steps = 0, inputUsed = false;
+    const t0 = performance.now();
+    for (let pc = 0; pc < code.length; pc++) {
+      steps++;
+      switch (code[pc]) {
+        case 62: if (++p >= 65536) { postMessage({type:"error", message:"tape pointer out of bounds"}); return; } break;
+        case 60: if (--p < 0) { postMessage({type:"error", message:"tape pointer out of bounds"}); return; } break;
+        case 43: tape[p] = (tape[p] + 1) & 255; break;
+        case 45: tape[p] = (tape[p] - 1) & 255; break;
+        case 46: out.push(tape[p]); break;
+        case 44: tape[p] = inputUsed ? 0 : seed; inputUsed = true; break;
+        case 91: if (!tape[p]) pc = jump[pc]; break;
+        case 93: if (tape[p]) pc = jump[pc]; break;
+      }
+    }
+    const text = new TextDecoder().decode(new Uint8Array(out)).trim();
+    postMessage({type:"result", seed, text, steps, ms: Math.round(performance.now() - t0)});
+  }
+};`;
+
+async function load() {
+  const res = await fetch(BF_URL);
+  if (!res.ok) throw new Error("adachi.bf が取れない: " + res.status);
+  const total = Number(res.headers.get("content-length")) || 0;
+  const reader = res.body.getReader();
+  const chunks = []; let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); received += value.length;
+    const mb = (received / 1048576).toFixed(1);
+    genBtn.textContent = total
+      ? `読み込み中… ${Math.round(received / total * 100)}% (${mb}MB)`
+      : `読み込み中… ${mb}MB`;
+  }
+  const buf = new Uint8Array(received);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.length; }
+  worker = new Worker(URL.createObjectURL(new Blob([workerSrc], {type: "text/javascript"})));
+  worker.onmessage = (e) => {
+    if (e.data.type === "ready") {
+      ready = true;
+      genBtn.disabled = false;
+      genBtn.textContent = "生成する";
+    } else if (e.data.type === "result") {
+      outEl.textContent = e.data.text;
+      metaEl.textContent = `seed=${e.data.seed} steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms`;
+      genBtn.disabled = false; againBtn.disabled = false;
+      againBtn.hidden = false;
+    } else if (e.data.type === "error") {
+      outEl.textContent = "エラー: " + e.data.message;
+      genBtn.disabled = !ready; againBtn.disabled = false;
+    }
+  };
+  worker.onerror = (e) => { outEl.textContent = "エラー: " + e.message; };
+  worker.postMessage({type: "load", buf: buf.buffer}, [buf.buffer]);
+}
 
 function generate() {
-  const seed = Math.floor(Math.random() * 256);
-  const t0 = performance.now();
-  const { text, steps } = run(seed);
-  const ms = Math.round(performance.now() - t0);
-  outEl.textContent = text;
-  metaEl.textContent = `seed=${seed} steps=${steps.toLocaleString()} ${ms}ms`;
-  againBtn.hidden = false;
+  if (!ready) return;
+  genBtn.disabled = true; againBtn.disabled = true;
+  outEl.textContent = "生成中…";
+  worker.postMessage({type: "run", seed: Math.floor(Math.random() * 256)});
 }
 
 genBtn.addEventListener("click", generate);
 againBtn.addEventListener("click", generate);
 
-load().then(() => {
-  genBtn.disabled = false;
-  genBtn.textContent = "生成する";
-}).catch(e => {
-  outEl.innerHTML = '<span class="placeholder"></span>';
-  outEl.firstChild.textContent = String(e.message || e);
+load().catch(e => {
+  outEl.textContent = String(e.message || e);
   genBtn.textContent = "読み込み失敗";
 });
 </script>

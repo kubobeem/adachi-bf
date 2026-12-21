@@ -1,6 +1,6 @@
 # adachi.bf
 
-足立レイの投稿43,386件（adachidb.net API）をbrainfuckで学習して、
+足立レイの投稿43,389件（adachidb.net API）をbrainfuckで学習して、
 brainfuckで喋らせるもの。学習も生成も全部brainfuckのテープ上で完結する。
 
 文字単位は音のスープ、文節単位は繋ぎが崩れたので、文単位にした。
@@ -14,11 +14,15 @@ brainfuckで喋らせるもの。学習も生成も全部brainfuckのテープ�
 - 学習済みモデルは adachi.bf に埋め込み済み。状態遷移・乱数LCG・文の選択・出力、全部BFのテープ上で完結する
 - 実行: bf.c（BFインタプリタ）
 
-    gcc -O2 -o bf bf.c
-    head -c1 /dev/urandom | ./bf adachi.bf
+```sh
+gcc -O2 -o bf bf.c
+head -c1 /dev/urandom | ./bf adachi.bf
+```
 
 シードは標準入力の1バイト。全256シードでUTF-8正常・出力は全部異なる。
 adachi.bf は約8.8MB。
+
+ブラウザデモ: https://kubobeem.github.io/adachi-bf/ （adachi.bfをそのまま実行する）
 
 ## 出力例
 
@@ -40,8 +44,10 @@ adachi.bf は約8.8MB。
 文の切り出し・採用判定・文体判定・開始状態と遷移のカウントを全部テープ上でやる。
 カウントは十進5桁のセルで保持し、繰り上がりもBF上で処理する。
 
-    gcc -O2 -o bf bf.c
-    ./bf train.bf < corpus.txt > model.txt
+```sh
+gcc -O2 -o bf bf.c
+./bf train.bf < corpus.txt > model.txt
+```
 
 出力は文ごとに「文 + タブ + 状態コード（00〜11）or X（不採用）」、
 最後に ==COUNTS== に続けて開始カウント S と遷移カウント T。
@@ -52,7 +58,13 @@ adachi.bf は約8.8MB。
 
 足立レイ投稿43,389件（約2.9MB）で実行時間は約8秒、採用文11,250件。
 同じ規則のPython実装と出力が完全一致することを確認済み。
-プールへの文の選抜（スコア順の上位224文）と生成器へのコンパイルは
 
 bf.c は最適化インタプリタ（連長圧縮と加算ループの畳み込み）。
 意味論は素のBFと同じで、adachi.bf の出力は全256シードで旧版と一致する。
+
+## ライセンスと出典
+
+コード（bf.c、Makefile、test.sh、index.html）はMIT License（LICENSE参照）。
+adachi.bf / train.bf は、adachidb.net（足立データベース）が公開する足立レイ（@adachirei0）の
+投稿43,389件を学習データとして生成したもので、生成文には元の投稿由来の文が含まれる。
+投稿自体の権利は各権利者に帰属する。コーパス自体はこのリポジトリに含めていない。
