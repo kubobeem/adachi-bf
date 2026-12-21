@@ -58,7 +58,7 @@
   </section>
   <section>
     <h2>学習もWebで: train.bf</h2>
-    <p>「足立レイDBで学習」を押すと adachidb.net から全投稿を取ってきてそのまま学習する。コーパス（1行1投稿のテキスト）を貼るかファイルを選んでもよくて、<code>train.bf</code>（約3.3MB、学習ボタンを押したときに読み込む）をブラウザで実行して、文の切り出し・文体判定・遷移カウントを全部brainfuckのテープ上でやる。結果はタグ付き文と <code>==COUNTS==</code> のカウント。DB学習は取得（約28MB）に加えて学習自体がPCで30秒前後、スマホだと1〜2分くらいかかる。</p>
+    <p>「足立レイDBで学習」を押すと adachidb.net から全投稿を取ってきてそのまま学習する。コーパス（1行1投稿のテキスト）を貼るかファイルを選んでもよくて、<code>train.bf</code>（約3.3MB、学習ボタンを押したときに読み込む）をブラウザで実行して、文の切り出し・文体判定・遷移カウントを全部brainfuckのテープ上でやる。結果はタグ付き文と <code>==COUNTS==</code> のカウント。学習が終わったら「学習結果で生成する」で <code>compile.bf</code>（約7.4MB）もブラウザで回して生成器を作り、その場で喋らせる。コンパイルはPCで2〜3分、スマホだと数分かかる。終わると学習結果から5件出力する。DB学習は取得（約28MB）に加えて学習自体がPCで30秒前後、スマホだと1〜2分くらいかかる。</p>
     <textarea id="corpus" placeholder="1行1投稿のテキストを貼る"></textarea>
     <div class="row">
       <button id="train" disabled>学習する</button>
@@ -68,6 +68,12 @@
       <span id="trainMeta"></span>
     </div>
     <pre id="trainOut" hidden></pre>
+    <div class="row">
+      <button id="learnedGen" disabled>学習結果で生成する</button>
+      <button id="learnedDl" class="ghost" disabled>学習した .bf を保存</button>
+      <span id="learnedMeta"></span>
+    </div>
+    <p id="learnedOut" hidden></p>
   </section>
 </main>
 <script>
@@ -232,18 +238,54 @@ async function load() {
     } else if (e.data.type === "progress" && e.data.name === "train") {
       trainOut.hidden = false;
       trainOut.textContent = `学習中… ${e.data.pct}%（brainfuckが数えてる）`;
+    } else if (e.data.type === "progress" && e.data.name === "compile") {
+      learnedOut.hidden = false;
+      learnedOut.textContent = `生成器をコンパイル中… ${e.data.pct}%（compile.bf が書いてる）`;
+    } else if (e.data.type === "result" && e.data.name === "compile") {
+      learnedCode = e.data.text;
+      learnedMeta.textContent = `compile steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms / ${(learnedCode.length / 1048576).toFixed(1)}MB`;
+      learnedDlBtn.disabled = false;
+      const buf = new TextEncoder().encode(learnedCode);
+      const h = (ev) => {
+        if (ev.data.type === "ready" && ev.data.name === "learned") {
+          worker.removeEventListener("message", h);
+          learnedQueue = Array.from({length: 5}, () => Math.floor(Math.random() * 256));
+          learnedTexts = [];
+          worker.postMessage({type: "run", name: "learned", seed: learnedQueue.shift()});
+        }
+      };
+      worker.addEventListener("message", h);
+      worker.postMessage({type: "load", name: "learned", buf: buf.buffer}, [buf.buffer]);
+    } else if (e.data.type === "result" && e.data.name === "learned") {
+      learnedTexts.push(e.data.text);
+      learnedOut.hidden = false;
+      learnedOut.innerHTML = learnedTexts.map(t => {
+        const d = document.createElement("div"); d.textContent = t; return d.outerHTML;
+      }).join("");
+      if (learnedQueue.length) {
+        worker.postMessage({type: "run", name: "learned", seed: learnedQueue.shift()});
+      } else {
+        learnedBtn.disabled = false;
+        learnedBtn.textContent = "もう5件生成する";
+      }
     } else if (e.data.type === "result" && e.data.name === "train") {
       trainOut.hidden = false;
       trainOut.textContent = e.data.text;
       trainMeta.textContent = `steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms`;
       trainBtn.disabled = false; dbBtn.disabled = false;
+      lastTrainText = e.data.text; learnedCode = null; learnedDlBtn.disabled = true;
+      learnedBtn.disabled = false; learnedBtn.textContent = "学習結果で生成する";
     } else if (e.data.type === "result") {
       outEl.textContent = e.data.text;
       metaEl.textContent = `seed=${e.data.seed} steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms`;
       genBtn.disabled = false; againBtn.disabled = false;
       againBtn.hidden = false;
     } else if (e.data.type === "error") {
-      if (e.data.name === "train") {
+      if (e.data.name === "compile" || e.data.name === "learned") {
+        learnedOut.hidden = false;
+        learnedOut.textContent = "エラー: " + e.data.message;
+        learnedBtn.disabled = false;
+      } else if (e.data.name === "train") {
         trainOut.hidden = false;
         trainOut.textContent = "エラー: " + e.data.message;
         trainBtn.disabled = false; dbBtn.disabled = false;
@@ -281,6 +323,12 @@ const fileEl = document.getElementById("corpusFile");
 const trainOut = document.getElementById("trainOut");
 const trainMeta = document.getElementById("trainMeta");
 let trainLoaded = false;
+const learnedBtn = document.getElementById("learnedGen");
+const learnedDlBtn = document.getElementById("learnedDl");
+const learnedOut = document.getElementById("learnedOut");
+const learnedMeta = document.getElementById("learnedMeta");
+let lastTrainText = null, learnedCode = null, compileLoaded = false;
+let learnedQueue = [], learnedTexts = [];
 
 sampleBtn.addEventListener("click", () => {
   corpusEl.value = [
@@ -383,6 +431,66 @@ trainBtn.addEventListener("click", async () => {
   }
 });
 
+
+learnedBtn.addEventListener("click", async () => {
+  if (learnedCode) {
+    learnedBtn.disabled = true;
+    learnedQueue = Array.from({length: 5}, () => Math.floor(Math.random() * 256));
+    learnedTexts = [];
+    worker.postMessage({type: "run", name: "learned", seed: learnedQueue.shift()});
+    return;
+  }
+  if (!lastTrainText) return;
+  learnedBtn.disabled = true;
+  learnedOut.hidden = false;
+  try {
+    if (!compileLoaded) {
+      learnedOut.textContent = "compile.bf 読み込み中…";
+      const res = await fetch("compile.bf");
+      if (!res.ok) throw new Error("compile.bf が取れない: " + res.status);
+      const total = Number(res.headers.get("content-length")) || 0;
+      const reader = res.body.getReader();
+      const chunks = []; let received = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value); received += value.length;
+        learnedOut.textContent = total
+          ? `compile.bf 読み込み中… ${Math.round(received / total * 100)}%`
+          : `compile.bf 読み込み中… ${(received / 1048576).toFixed(1)}MB`;
+      }
+      const buf = new Uint8Array(received);
+      let off = 0;
+      for (const c of chunks) { buf.set(c, off); off += c.length; }
+      await new Promise((resolve, reject) => {
+        const h = (e) => {
+          if (e.data.type === "ready" && e.data.name === "compile") {
+            worker.removeEventListener("message", h); resolve();
+          } else if (e.data.type === "error" && e.data.name === "compile") {
+            worker.removeEventListener("message", h); reject(new Error(e.data.message));
+          }
+        };
+        worker.addEventListener("message", h);
+        worker.postMessage({type: "load", name: "compile", buf: buf.buffer}, [buf.buffer]);
+      });
+      compileLoaded = true;
+    }
+    learnedOut.textContent = "生成器をコンパイル中… 0%（compile.bf が書いてる）";
+    const input = new TextEncoder().encode(lastTrainText + "\n");
+    worker.postMessage({type: "run", name: "compile", input: input.buffer}, [input.buffer]);
+  } catch (e) {
+    learnedOut.textContent = "エラー: " + (e.message || e);
+    learnedBtn.disabled = false;
+  }
+});
+learnedDlBtn.addEventListener("click", () => {
+  if (!learnedCode) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([learnedCode], {type: "text/plain"}));
+  a.download = "learned.bf";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
 
 load().catch(e => {
   outEl.textContent = String(e.message || e);
