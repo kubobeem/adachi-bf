@@ -295,7 +295,7 @@ sampleBtn.addEventListener("click", () => {
   ].join("\n");
 });
 dbBtn.addEventListener("click", async () => {
-  dbBtn.disabled = true;
+  dbBtn.disabled = true; trainBtn.disabled = true;
   trainOut.hidden = false;
   try {
     trainOut.textContent = "adachidb.net から全投稿を取得中…";
@@ -318,10 +318,11 @@ dbBtn.addEventListener("click", async () => {
     const posts = JSON.parse(new TextDecoder().decode(buf));
     corpusEl.value = posts.map(p => (p.text || "").replace(/\s*\n\s*/g, " ")).filter(Boolean).join("\n");
     trainOut.textContent = `${posts.length.toLocaleString()}件取得。そのまま学習する。`;
+    trainBtn.disabled = false;
     trainBtn.click();
   } catch (e) {
     trainOut.textContent = "エラー: " + (e.message || e);
-    dbBtn.disabled = false;
+    dbBtn.disabled = false; trainBtn.disabled = false;
   }
 });
 fileEl.addEventListener("change", async () => {
