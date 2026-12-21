@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>adachi.bf — 足立レイをbrainfuckで生成する</title>
+<meta name="description" content="足立レイの投稿43,386件から学習したマルコフ連鎖生成器をbrainfuckにコンパイルしたもの。ブラウザでそのまま実行できる。">
+<style>
+  :root{--paper:#f7f3ea;--ink:#1c1a16;--muted:#6f6a5e;--line:#d8d0bf;--accent:#b3402a}
+  @media (prefers-color-scheme:dark){:root{--paper:#171512;--ink:#ece5d8;--muted:#a39a89;--line:#38332a;--accent:#e07a5f}}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--paper);color:var(--ink);
+    font-family:"Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;line-height:1.7}
+  main{max-width:680px;margin:0 auto;padding:48px 20px 80px}
+  h1{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:34px;margin:0 0 4px;letter-spacing:-.5px}
+  .sub{color:var(--muted);margin:0 0 32px;font-size:14px}
+  #out{border:1px solid var(--line);border-radius:6px;padding:28px 24px;min-height:132px;
+    font-size:19px;line-height:1.9;background:color-mix(in srgb,var(--paper) 60%,transparent)}
+  #out .placeholder{color:var(--muted);font-size:15px}
+  .row{display:flex;gap:12px;align-items:center;margin:20px 0 8px;flex-wrap:wrap}
+  button{font:inherit;font-size:15px;padding:10px 22px;border:1px solid var(--ink);border-radius:6px;
+    background:var(--ink);color:var(--paper);cursor:pointer}
+  button:disabled{opacity:.45;cursor:wait}
+  button.ghost{background:transparent;color:var(--ink)}
+  #meta{color:var(--muted);font-size:13px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  section{margin-top:44px;border-top:1px solid var(--line);padding-top:24px;font-size:14.5px}
+  h2{font-size:16px;margin:0 0 10px}
+  code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;
+    background:color-mix(in srgb,var(--ink) 7%,transparent);padding:1px 5px;border-radius:4px}
+  a{color:var(--accent)}
+  .en{color:var(--muted);font-size:13.5px}
+</style>
+</head>
+<body>
+<main>
+  <h1>adachi.bf</h1>
+  <p class="sub">足立レイの投稿43,386件から学習したマルコフ連鎖生成器を、brainfuckにコンパイルしたもの。8.8MBの <code>adachi.bf</code> をこのページでそのまま実行する。サーバー側の生成はなし。</p>
+
+  <div id="out"><span class="placeholder">下のボタンを押すと、brainfuckが3文しゃべる。</span></div>
+  <div class="row">
+    <button id="gen" disabled>読み込み中…</button>
+    <button id="again" class="ghost" hidden>もう一回</button>
+    <span id="meta"></span>
+  </div>
+
+  <section>
+    <h2>何が起きてるか</h2>
+    <p>学習した文プールも、状態遷移も、乱数（LCG）も、文の選択も、全部brainfuckのテープ上で動く。入力はシード1バイトだけ。全256シードで出力は全部違う。文単位のマルコフで、状態は（文末記号 × 文体）。です・ますと常体が混ざらないように遷移を制限してある。</p>
+    <p>ローカルでやるなら:</p>
+    <p><code>gcc -O2 -o bf bf.c &amp;&amp; head -c1 /dev/urandom | ./bf adachi.bf</code></p>
+    <p><a href="https://github.com/kubobeem/adachi-bf">github.com/kubobeem/adachi-bf</a>（学習モデルと出力例10個入り。コーパス自体は含めていない）</p>
+    <p class="en">A Markov-chain text generator trained on 43,386 posts by Adachi Rei (adachidb.net), compiled entirely to Brainfuck — model, transitions, RNG and decoding all run on the tape. This page executes the 8.8&nbsp;MB <code>adachi.bf</code> in your browser; nothing is generated server-side.</p>
+  </section>
+</main>
+<script>
+"use strict";
+// adachi.bf を取得して、bf.c と同じ意味論（8bitセル、テープ65536、入力はシード1バイト）で実行する
+const BF_URL = "adachi.bf"; // repo直下に置く前提。単体で試すときは同階層に adachi.bf を置く
+let code = null, jump = null;
+
+async function load() {
+  const res = await fetch(BF_URL);
+  if (!res.ok) throw new Error("adachi.bf が取れない: " + res.status);
+  code = new Uint8Array(await res.arrayBuffer());
+  jump = new Int32Array(code.length);
+  const stack = [];
+  for (let i = 0; i < code.length; i++) {
+    if (code[i] === 91) stack.push(i);              // [
+    else if (code[i] === 93) { const j = stack.pop(); jump[i] = j; jump[j] = i; } // ]
+  }
+}
+
+function run(seed) {
+  const tape = new Uint8Array(65536);
+  const out = [];
+  let p = 0, steps = 0, inputUsed = false;
+  for (let pc = 0; pc < code.length; pc++) {
+    steps++;
+    switch (code[pc]) {
+      case 62: p++; break;                          // >
+      case 60: p--; break;                          // <
+      case 43: tape[p] = (tape[p] + 1) & 255; break; // +
+      case 45: tape[p] = (tape[p] - 1) & 255; break; // -
+      case 46: out.push(tape[p]); break;            // .
+      case 44: tape[p] = inputUsed ? 0 : seed; inputUsed = true; break; // ,
+      case 91: if (!tape[p]) pc = jump[pc]; break;  // [
+      case 93: if (tape[p]) pc = jump[pc]; break;   // ]
+    }
+  }
+  return { text: new TextDecoder().decode(new Uint8Array(out)).trim(), steps };
+}
+
+const outEl = document.getElementById("out");
+const genBtn = document.getElementById("gen");
+const againBtn = document.getElementById("again");
+const metaEl = document.getElementById("meta");
+
+function generate() {
+  const seed = Math.floor(Math.random() * 256);
+  const t0 = performance.now();
+  const { text, steps } = run(seed);
+  const ms = Math.round(performance.now() - t0);
+  outEl.textContent = text;
+  metaEl.textContent = `seed=${seed} steps=${steps.toLocaleString()} ${ms}ms`;
+  againBtn.hidden = false;
+}
+
+genBtn.addEventListener("click", generate);
+againBtn.addEventListener("click", generate);
+
+load().then(() => {
+  genBtn.disabled = false;
+  genBtn.textContent = "生成する";
+}).catch(e => {
+  outEl.innerHTML = '<span class="placeholder"></span>';
+  outEl.firstChild.textContent = String(e.message || e);
+  genBtn.textContent = "読み込み失敗";
+});
+</script>
+</body>
+</html>

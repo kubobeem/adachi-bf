@@ -19,7 +19,6 @@ brainfuckにコンパイルしたもの。
 
 シードは標準入力の1バイト。全256シードでUTF-8正常・出力は全部異なる。
 adachi.bf は約8.8MB。
-文字trigram版は adachi_trigram.bf（約11MB）に残してある。
 
 ## 出力例
 
