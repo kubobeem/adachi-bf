@@ -29,6 +29,11 @@
     background:color-mix(in srgb,var(--ink) 7%,transparent);padding:1px 5px;border-radius:4px}
   a{color:var(--accent)}
   .en{color:var(--muted);font-size:13.5px}
+  textarea{width:100%;min-height:110px;font:inherit;font-size:14px;padding:10px 12px;
+    border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--ink)}
+  pre{white-space:pre-wrap;word-break:break-all;border:1px solid var(--line);border-radius:6px;
+    padding:14px 16px;font-size:13px;max-height:360px;overflow:auto}
+  input[type=file]{font-size:13px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -51,6 +56,18 @@
     <p><a href="https://github.com/kubobeem/adachi-bf">github.com/kubobeem/adachi-bf</a>（学習モデルと出力例10個入り。コーパス自体は含めていない）</p>
     <p class="en">A Markov-chain text generator trained on 43,389 posts by Adachi Rei (adachidb.net), learned and generated entirely in Brainfuck — model, transitions, RNG and decoding all run on the tape. This page executes the 8.8&nbsp;MB <code>adachi.bf</code> in your browser; nothing is generated server-side.</p>
   </section>
+  <section>
+    <h2>学習もWebで: train.bf</h2>
+    <p>コーパス（1行1投稿のテキスト）を貼るかファイルを選ぶと、<code>train.bf</code>（約3.3MB、開いたときに読み込む）をブラウザで実行して、文の切り出し・文体判定・遷移カウントを全部brainfuckのテープ上でやる。結果はタグ付き文と <code>==COUNTS==</code> のカウント。</p>
+    <textarea id="corpus" placeholder="1行1投稿のテキストを貼る"></textarea>
+    <div class="row">
+      <button id="train">学習する</button>
+      <button id="sample" class="ghost">サンプル入力</button>
+      <input type="file" id="corpusFile" accept=".txt,text/plain">
+      <span id="trainMeta"></span>
+    </div>
+    <pre id="trainOut" hidden></pre>
+  </section>
 </main>
 <script>
 "use strict";
@@ -64,11 +81,11 @@ const metaEl = document.getElementById("meta");
 let worker = null, ready = false;
 
 const workerSrc = `
-let code = null, jump = null;
+const progs = {};
 onmessage = (e) => {
   if (e.data.type === "load") {
-    code = new Uint8Array(e.data.buf);
-    jump = new Int32Array(code.length);
+    const code = new Uint8Array(e.data.buf);
+    const jump = new Int32Array(code.length);
     const stack = [];
     for (let i = 0; i < code.length; i++) {
       if (code[i] === 91) stack.push(i);
@@ -78,14 +95,19 @@ onmessage = (e) => {
       }
     }
     if (stack.length) { postMessage({type:"error", message:"unmatched '['"}); return; }
-    postMessage({type:"ready"});
+    progs[e.data.name] = {code, jump};
+    postMessage({type:"ready", name: e.data.name});
     return;
   }
   if (e.data.type === "run") {
-    const seed = e.data.seed;
+    const prog = progs[e.data.name];
+    if (!prog) { postMessage({type:"error", message:"program not loaded: " + e.data.name}); return; }
+    const code = prog.code, jump = prog.jump;
+    const input = e.data.input ? new Uint8Array(e.data.input) : new Uint8Array([e.data.seed]);
+    let inputPos = 0;
     const tape = new Uint8Array(65536);
     const out = [];
-    let p = 0, steps = 0, inputUsed = false;
+    let p = 0, steps = 0;
     const t0 = performance.now();
     for (let pc = 0; pc < code.length; pc++) {
       steps++;
@@ -95,13 +117,13 @@ onmessage = (e) => {
         case 43: tape[p] = (tape[p] + 1) & 255; break;
         case 45: tape[p] = (tape[p] - 1) & 255; break;
         case 46: out.push(tape[p]); break;
-        case 44: tape[p] = inputUsed ? 0 : seed; inputUsed = true; break;
+        case 44: tape[p] = inputPos < input.length ? input[inputPos++] : 0; break;
         case 91: if (!tape[p]) pc = jump[pc]; break;
         case 93: if (tape[p]) pc = jump[pc]; break;
       }
     }
     const text = new TextDecoder().decode(new Uint8Array(out)).trim();
-    postMessage({type:"result", seed, text, steps, ms: Math.round(performance.now() - t0)});
+    postMessage({type:"result", name: e.data.name, seed: e.data.seed, text, steps, ms: Math.round(performance.now() - t0)});
   }
 };`;
 
@@ -125,10 +147,15 @@ async function load() {
   for (const c of chunks) { buf.set(c, off); off += c.length; }
   worker = new Worker(URL.createObjectURL(new Blob([workerSrc], {type: "text/javascript"})));
   worker.onmessage = (e) => {
-    if (e.data.type === "ready") {
+    if (e.data.type === "ready" && e.data.name === "adachi") {
       ready = true;
       genBtn.disabled = false;
       genBtn.textContent = "生成する";
+    } else if (e.data.type === "result" && e.data.name === "train") {
+      trainOut.hidden = false;
+      trainOut.textContent = e.data.text;
+      trainMeta.textContent = `steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms`;
+      trainBtn.disabled = false;
     } else if (e.data.type === "result") {
       outEl.textContent = e.data.text;
       metaEl.textContent = `seed=${e.data.seed} steps=${e.data.steps.toLocaleString()} ${e.data.ms}ms`;
@@ -136,22 +163,100 @@ async function load() {
       againBtn.hidden = false;
     } else if (e.data.type === "error") {
       outEl.textContent = "エラー: " + e.data.message;
-      genBtn.disabled = !ready; againBtn.disabled = false;
+      genBtn.disabled = !ready; againBtn.disabled = false; trainBtn.disabled = false;
     }
   };
   worker.onerror = (e) => { outEl.textContent = "エラー: " + e.message; };
-  worker.postMessage({type: "load", buf: buf.buffer}, [buf.buffer]);
+  worker.postMessage({type: "load", name: "adachi", buf: buf.buffer}, [buf.buffer]);
 }
 
 function generate() {
   if (!ready) return;
   genBtn.disabled = true; againBtn.disabled = true;
   outEl.textContent = "生成中…";
-  worker.postMessage({type: "run", seed: Math.floor(Math.random() * 256)});
+  worker.postMessage({type: "run", name: "adachi", seed: Math.floor(Math.random() * 256)});
 }
 
 genBtn.addEventListener("click", generate);
 againBtn.addEventListener("click", generate);
+
+const corpusEl = document.getElementById("corpus");
+const trainBtn = document.getElementById("train");
+const sampleBtn = document.getElementById("sample");
+const fileEl = document.getElementById("corpusFile");
+const trainOut = document.getElementById("trainOut");
+const trainMeta = document.getElementById("trainMeta");
+let trainLoaded = false;
+
+sampleBtn.addEventListener("click", () => {
+  corpusEl.value = [
+    "今日はとてもいい天気ですね。お散歩に行きたいです！",
+    "おはようございます！今日も一日元気に頑張ります。",
+    "新しい動画を投稿しました。見てくれたら嬉しいな…",
+    "ゆかりさんの新曲がすごすぎます。何回も聞いてしまいます！",
+    "明日は雨が降るらしいです。傘を忘れないようにします。",
+    "誕生日おめでとうございます！素敵な一年になりますように。",
+    "ニコニコ動画に新しいイラストを上げました！見てね。",
+    "今日のご飯はとても美味しかったです。また食べたいな。",
+  ].join("\n");
+});
+fileEl.addEventListener("change", async () => {
+  if (fileEl.files[0]) corpusEl.value = await fileEl.files[0].text();
+});
+
+async function ensureTrain() {
+  if (trainLoaded) return;
+  if (!worker) throw new Error("生成デモの読み込みが終わってから試して");
+  trainBtn.textContent = "train.bf 読み込み中…";
+  const res = await fetch("train.bf");
+  if (!res.ok) throw new Error("train.bf が取れない: " + res.status);
+  const total = Number(res.headers.get("content-length")) || 0;
+  const reader = res.body.getReader();
+  const chunks = []; let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value); received += value.length;
+    trainBtn.textContent = total
+      ? `train.bf 読み込み中… ${Math.round(received / total * 100)}%`
+      : `train.bf 読み込み中… ${(received / 1048576).toFixed(1)}MB`;
+  }
+  const buf = new Uint8Array(received);
+  let off = 0;
+  for (const c of chunks) { buf.set(c, off); off += c.length; }
+  await new Promise((resolve, reject) => {
+    const h = (e) => {
+      if (e.data.type === "ready" && e.data.name === "train") {
+        worker.removeEventListener("message", h); resolve();
+      } else if (e.data.type === "error") {
+        worker.removeEventListener("message", h); reject(new Error(e.data.message));
+      }
+    };
+    worker.addEventListener("message", h);
+    worker.postMessage({type: "load", name: "train", buf: buf.buffer}, [buf.buffer]);
+  });
+  trainLoaded = true;
+  trainBtn.textContent = "学習する";
+}
+
+trainBtn.addEventListener("click", async () => {
+  const text = corpusEl.value.trim();
+  if (!text) { trainOut.hidden = false; trainOut.textContent = "コーパスを貼るか、サンプル入力を押して。"; return; }
+  trainBtn.disabled = true;
+  try {
+    await ensureTrain();
+    trainOut.hidden = false;
+    trainOut.textContent = "学習中…（brainfuckが数えてる）";
+    const input = new TextEncoder().encode(text.endsWith("\n") ? text : text + "\n");
+    worker.postMessage({type: "run", name: "train", input: input.buffer}, [input.buffer]);
+  } catch (e) {
+    trainOut.hidden = false;
+    trainOut.textContent = "エラー: " + (e.message || e);
+    trainBtn.disabled = false;
+    trainBtn.textContent = "学習する";
+  }
+});
+
 
 load().catch(e => {
   outEl.textContent = String(e.message || e);
