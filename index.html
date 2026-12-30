@@ -97,68 +97,120 @@ let worker = null, ready = false;
 
 const workerSrc = `
 const progs = {};
-// bf.c と同じ最適化: 非BF文字除去、連長圧縮、[-]クリアと
-// [->+>+<<]型の加算ループの畳み込み。意味論は素のBFと同じ。
+// bf.c と同じ最適化: 連長圧縮、[-]クリア、[->+>+<<]型加算ループと
+// [>]型scanループをparse時に1命令へ畳む（本体は命令列に残らない）。
+// 加算ループは現在セルの変化が奇数なら一般に畳める。
+// parse結果はIndexedDBにキャッシュし、次回は読み込むだけ。
 function compile(code) {
-  const ops = [], args = [], arg2 = [], targets = [];
+  const ops = [], args = [], targets = [];
+  const stack = []; // {pc,pos,self,ok,offs,vals}
   for (let i = 0; i < code.length; i++) {
     const c = code[i]; let d = 0;
-    if (c === 43 || c === 45) {
-      while (i < code.length && (code[i] === 43 || code[i] === 45)) { d += code[i] === 43 ? 1 : -1; i++; }
-      i--; ops.push(0); args.push(d); arg2.push(0); targets.push(null);
-    } else if (c === 62 || c === 60) {
-      while (i < code.length && (code[i] === 62 || code[i] === 60)) { d += code[i] === 62 ? 1 : -1; i++; }
-      i--; ops.push(1); args.push(d); arg2.push(0); targets.push(null);
-    } else if (c === 46) { ops.push(2); args.push(0); arg2.push(0); targets.push(null); }
-    else if (c === 44) { ops.push(3); args.push(0); arg2.push(0); targets.push(null); }
-    else if (c === 91) { ops.push(4); args.push(0); arg2.push(0); targets.push(null); }
-    else if (c === 93) { ops.push(5); args.push(0); arg2.push(0); targets.push(null); }
-  }
-  const stack = [];
-  for (let i = 0; i < ops.length; i++) {
-    if (ops[i] === 4) stack.push(i);
-    else if (ops[i] === 5) {
+    if (c === 43 || c === 45 || c === 62 || c === 60) {
+      const ismove = c === 62 || c === 60;
+      if (ismove) { while (i < code.length && (code[i] === 62 || code[i] === 60)) { d += code[i] === 62 ? 1 : -1; i++; } }
+      else { while (i < code.length && (code[i] === 43 || code[i] === 45)) { d += code[i] === 43 ? 1 : -1; i++; } }
+      i--; if (!d) continue;
+      ops.push(ismove ? 1 : 0); args.push(d); targets.push(null);
+      const fr = stack[stack.length - 1];
+      if (fr && fr.ok) {
+        if (ismove) fr.pos += d;
+        else if (fr.pos === 0) fr.self += d;
+        else {
+          let t = fr.offs.indexOf(fr.pos);
+          if (t < 0) {
+            if (fr.offs.length >= 8) fr.ok = false;
+            else { fr.offs.push(fr.pos); fr.vals.push(0); t = fr.offs.length - 1; }
+          }
+          if (fr.ok) fr.vals[t] += d;
+        }
+      }
+    } else if (c === 46 || c === 44) {
+      ops.push(c === 46 ? 2 : 3); args.push(0); targets.push(null);
+      const fr = stack[stack.length - 1];
+      if (fr) fr.ok = false;
+    } else if (c === 91) {
+      const fr = stack[stack.length - 1];
+      if (fr) fr.ok = false;
+      stack.push({pc: ops.length, pos: 0, self: 0, ok: true, offs: [], vals: []});
+      ops.push(4); args.push(0); targets.push(null);
+    } else if (c === 93) {
       if (!stack.length) throw new Error("unmatched ']'");
-      const j = stack.pop(); args[i] = j; args[j] = i;
+      const fr = stack.pop();
+      if (ops.length === fr.pc + 2 && ops[fr.pc + 1] === 1) { // scanループ
+        const step = args[fr.pc + 1];
+        ops.length = fr.pc; args.length = fr.pc; targets.length = fr.pc;
+        ops.push(8); args.push(step); targets.push(null);
+      } else if (fr.ok && fr.pos === 0 && (fr.self & 1)) { // 加算ループ
+        let inv = 1;
+        for (let t = 0; t < 8; t++) inv = (inv * (2 - (-fr.self) * inv)) & 255;
+        ops.length = fr.pc; args.length = fr.pc; targets.length = fr.pc;
+        if (!fr.offs.length) { ops.push(6); args.push(0); targets.push(null); }
+        else {
+          ops.push(7); args.push(0);
+          targets.push(fr.offs.map((o, t) => [o, fr.vals[t] * inv]));
+        }
+      } else {
+        args[fr.pc] = ops.length;
+        ops.push(5); args.push(fr.pc); targets.push(null);
+      }
     }
   }
   if (stack.length) throw new Error("unmatched '['");
-  for (let i = 0; i < ops.length; i++) {
-    if (ops[i] !== 4) continue;
-    const j = args[i]; if (j - i > 40) continue;
-    let pos = 0, ok = true, self = 0;
-    const offs = [], vals = [];
-    for (let k = i + 1; k < j; k++) {
-      if (ops[k] === 1) pos += args[k];
-      else if (ops[k] === 0) {
-        if (pos === 0) self += args[k];
-        else {
-          let t = offs.indexOf(pos);
-          if (t < 0) { if (offs.length >= 8) { ok = false; break; } offs.push(pos); vals.push(0); t = offs.length - 1; }
-          vals[t] += args[k];
-        }
-      } else { ok = false; break; }
-    }
-    if (!ok || pos !== 0 || self !== -1) continue;
-    if (!offs.length) ops[i] = 6;
-    else { ops[i] = 7; targets[i] = offs.map((o, t) => [o, vals[t]]); }
-    arg2[i] = j;
-  }
-  return {ops: new Int32Array(ops), args: new Int32Array(args),
-          arg2: new Int32Array(arg2), targets};
+  return {ops: new Int32Array(ops), args: new Int32Array(args), targets};
 }
-onmessage = (e) => {
+function hashCode(code) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < code.length; i++) { h ^= code[i]; h = Math.imul(h, 0x01000193); }
+  return (h >>> 0).toString(16);
+}
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("brainfuck-ir", 1);
+    req.onupgradeneeded = () => req.result.createObjectStore("ir");
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbGet(key) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction("ir").objectStore("ir").get(key);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+async function idbPut(key, val) {
+  const db = await idbOpen();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction("ir", "readwrite").objectStore("ir").put(val, key);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
+onmessage = async (e) => {
   const name = e.data.name;
   try {
     if (e.data.type === "load") {
-      progs[name] = compile(new Uint8Array(e.data.buf));
+      const code = new Uint8Array(e.data.buf);
+      const cacheable = name === "adachi" || name === "train" || name === "compile";
+      let prog = null, key = null;
+      if (cacheable && typeof indexedDB !== "undefined") {
+        key = "bf-ir-v2:" + name + ":" + code.length + ":" + hashCode(code);
+        try { prog = await idbGet(key); } catch (_) { prog = null; }
+      }
+      if (!prog) {
+        prog = compile(code);
+        if (key) idbPut(key, prog).catch(() => {});
+      }
+      progs[name] = prog;
       postMessage({type: "ready", name});
       return;
     }
     if (e.data.type === "run") {
       const prog = progs[name];
       if (!prog) throw new Error("program not loaded: " + name);
-      const {ops, args, arg2, targets} = prog;
+      const {ops, args, targets} = prog;
       const input = e.data.input ? new Uint8Array(e.data.input) : new Uint8Array([e.data.seed]);
       let inputPos = 0;
       const tape = new Uint8Array(65536);
@@ -182,7 +234,7 @@ onmessage = (e) => {
               case 3: tape[p] = inputPos < input.length ? input[inputPos++] : 0; break;
               case 4: if (!tape[p]) pc = args[pc]; break;
               case 5: if (tape[p]) pc = args[pc]; break;
-              case 6: tape[p] = 0; pc = arg2[pc]; break;
+              case 6: tape[p] = 0; break;
               case 7: {
                 const v = tape[p];
                 if (v) {
@@ -192,7 +244,15 @@ onmessage = (e) => {
                     tape[p + o] = (tape[p + o] + v * val) & 255;
                   tape[p] = 0;
                 }
-                pc = arg2[pc]; break;
+                break;
+              }
+              case 8: {
+                const step = args[pc];
+                while (tape[p]) {
+                  p += step;
+                  if (p < 0 || p >= 65536) throw new Error("tape pointer out of bounds");
+                }
+                break;
               }
             }
             pc++;
